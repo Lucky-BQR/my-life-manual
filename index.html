@@ -97,8 +97,8 @@
   <div id="app-root"></div>
 
   <script id="lock-boot-script">
-    var VAULT_BUILD_ID = "5a2009ab";
-    var VAULT_CORE_BYTES = 1838653;
+    var VAULT_BUILD_ID = "bbe88fef";
+    var VAULT_CORE_BYTES = 2204876;
     var VAULT_CACHE_NAME = "life-manual-vault-v4";
 
 (function(global) {
@@ -540,7 +540,11 @@
     if (!bytesEqual(macGot, pkt.macExp)) throw new Error('BAD_PASSWORD');
     var plainRaw = aes256CtrDecrypt(pkt.ct, encKey, pkt.iv);
     var finalBytes = pkt.compressed ? inflateZlibJs(plainRaw) : plainRaw;
-    return utf8ToStr(finalBytes);
+    return finalBytes;
+  }
+
+  function decryptBinJsFallbackStr(password, pkt) {
+    return utf8ToStr(decryptBinJsFallback(password, pkt));
   }
 
   function decryptBinWebCrypto(password, pkt) {
@@ -575,14 +579,14 @@
       });
   }
 
-  function decryptBinary(password, ab, onDone, onErr) {
+  function decryptBinaryBytes(password, ab, onDone, onErr) {
     var pkt;
     try { pkt = parseBinaryVault(ab); } catch (ep) { onErr(ep); return; }
     if (global.crypto && global.crypto.subtle && typeof Promise !== 'undefined') {
       decryptBinWebCrypto(password, pkt).then(
         function(rawBytes) {
           decompressBytes(rawBytes, pkt.compressed, function(outU8) {
-            try { onDone(utf8ToStr(outU8), 'webcrypto'); } catch (eu) { onErr(eu); }
+            try { onDone(outU8, 'webcrypto'); } catch (eu) { onErr(eu); }
           }, onErr);
         },
         function(err) {
@@ -599,6 +603,12 @@
         catch (e3) { onErr(e3); }
       }, 20);
     }
+  }
+
+  function decryptBinary(password, ab, onDone, onErr) {
+    decryptBinaryBytes(password, ab, function(outU8, engine) {
+      try { onDone(utf8ToStr(outU8), engine); } catch (eu) { onErr(eu); }
+    }, onErr);
   }
 
   // 兼容旧 JSON Base64 格式解密
@@ -625,8 +635,9 @@
       return { buildId: p.buildId, compressed: p.compressed, iter: p.iter };
     },
     decryptBinary: decryptBinary,
+    decryptBinaryBytes: decryptBinaryBytes,
     decryptBinaryJsOnly: function(password, ab) {
-      return decryptBinJsFallback(password, parseBinaryVault(ab));
+      return decryptBinJsFallbackStr(password, parseBinaryVault(ab));
     },
     inflateZlibJs: inflateZlibJs,
     decryptJsOnly: decryptJsFallback
@@ -667,15 +678,16 @@
       function buildSourceUrls(fileName) {
         var q = '?v=' + VAULT_BUILD_ID;
         var host = (location && location.hostname) ? location.hostname : '';
+        var isBigMedia = fileName.indexOf('vault_hy_v') !== -1;
         // 在 GitHub Pages 上优先尝试亚洲高速 CDN（并强校验 VQZ4 buildId 防旧缓存），失败或旧包自动回退同源
         if (host.indexOf('github.io') !== -1) {
           return [
-            { url: 'https://fastly.jsdelivr.net/gh/Lucky-BQR/my-life-manual@main/' + fileName + q, label: '高速线路 1', timeout: 6500 },
-            { url: 'https://cdn.jsdelivr.net/gh/Lucky-BQR/my-life-manual@main/' + fileName + q, label: '高速线路 2', timeout: 7000 },
-            { url: './' + fileName + q, label: '主站直连', timeout: 45000 }
+            { url: 'https://fastly.jsdelivr.net/gh/Lucky-BQR/my-life-manual@main/' + fileName + q, label: '高速线路 1', timeout: isBigMedia ? 30000 : 8500 },
+            { url: 'https://cdn.jsdelivr.net/gh/Lucky-BQR/my-life-manual@main/' + fileName + q, label: '高速线路 2', timeout: isBigMedia ? 35000 : 9500 },
+            { url: './' + fileName + q, label: '主站直连', timeout: isBigMedia ? 120000 : 45000 }
           ];
         }
-        return [{ url: './' + fileName + q, label: '本地直连', timeout: 45000 }];
+        return [{ url: './' + fileName + q, label: '本地直连', timeout: isBigMedia ? 120000 : 45000 }];
       }
 
       function readCache(cacheKey, cb) {
@@ -807,6 +819,35 @@
         }, function() {});
       }
 
+      function registerEncryptedMediaLoaders(usedPwd) {
+        window.__VAULT_LOAD_MEDIA_JSON = function(relFile, approxBytes, onProgPct, onOk, onErr) {
+          fetchVaultFile(relFile, function(loaded, total) {
+            if (onProgPct) {
+              var tot = (total && total > 0) ? total : (approxBytes || 1500000);
+              onProgPct(Math.min(99, Math.round((loaded / tot) * 100)));
+            }
+          }, function(ab) {
+            if (onProgPct) onProgPct(99);
+            window.VaultCrypto.decryptBinary(usedPwd, ab, function(jsonStr) {
+              try { onOk(JSON.parse(jsonStr)); } catch (ep) { if (onErr) onErr(ep); }
+            }, function(ed) { if (onErr) onErr(ed); });
+          }, function(ef) { if (onErr) onErr(ef); });
+        };
+        window.__VAULT_LOAD_MEDIA_BYTES = function(relFile, approxBytes, onProgPct, onOk, onErr) {
+          fetchVaultFile(relFile, function(loaded, total) {
+            if (onProgPct) {
+              var tot = (total && total > 0) ? total : (approxBytes || 2000000);
+              onProgPct(Math.min(99, Math.round((loaded / tot) * 100)));
+            }
+          }, function(ab) {
+            if (onProgPct) onProgPct(99);
+            window.VaultCrypto.decryptBinaryBytes(usedPwd, ab, function(u8) {
+              onOk(u8);
+            }, function(ed) { if (onErr) onErr(ed); });
+          }, function(ef) { if (onErr) onErr(ef); });
+        };
+      }
+
       function mountDecrypted(bundleJsonStr, usedPwd) {
         try {
           var bundle = JSON.parse(bundleJsonStr);
@@ -854,6 +895,7 @@
             document.body.appendChild(sc);
           }
           if (typeof initFlagshipApp === 'function') {
+            registerEncryptedMediaLoaders(usedPwd);
             initFlagshipApp(true);
             // 4. 后台静默解密加载异步高清附件（0 阻塞首屏！）
             setTimeout(function() { loadDeferredShots(usedPwd); }, 120);
