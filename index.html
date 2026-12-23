@@ -78,7 +78,7 @@
       <form id="unlock-form" autocomplete="on">
         <input type="text" name="username" value="private-vault" autocomplete="username" style="display:none" aria-hidden="true" tabindex="-1" />
         <div class="lock-input-wrap">
-          <input type="password" id="pwd-input" name="password" class="lock-input" placeholder="请输入访问口令（区分大小写）" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" />
+          <input type="password" id="pwd-input" name="password" class="lock-input" placeholder="请输入访问口令（区分大小写）" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" />
           <button type="button" id="toggle-eye" class="toggle-eye" title="显示/隐藏口令" aria-label="显示或隐藏口令">👁</button>
         </div>
         <button type="submit" id="unlock-btn" class="lock-submit">🔓 验证并解锁</button>
@@ -97,8 +97,8 @@
   <div id="app-root"></div>
 
   <script id="lock-boot-script">
-    var VAULT_BUILD_ID = "20b37e60";
-    var VAULT_CORE_BYTES = 2275253;
+    var VAULT_BUILD_ID = "d997f543";
+    var VAULT_CORE_BYTES = 2355647;
     var VAULT_CACHE_NAME = "life-manual-vault-v4";
 
 (function(global) {
@@ -651,8 +651,11 @@
       var coreLoading = false;
       var isUnlocking = false;
       var pendingPwd = null;
+      var pendingAuto = false;
 
       function sGet(st, k, fb) { try { var v = st.getItem(k); return v === null ? fb : v; } catch (e) { return fb; } }
+      function sSet(st, k, v) { try { st.setItem(k, v); } catch (e) {} }
+      function sDel(st, k) { try { st.removeItem(k); } catch (e) {} }
 
       function setErr(msg) {
         var el = document.getElementById('lock-error');
@@ -685,20 +688,6 @@
           ];
         }
         return [{ url: './' + fileName + q, label: '本地直连', timeout: isBigMedia ? 120000 : 45000 }];
-      }
-
-      // 升级后只清理本书旧版本的加密缓存，保留手账、皮肤和其他站点数据。
-      if (typeof caches !== "undefined" && caches.open) {
-        caches.open(VAULT_CACHE_NAME).then(function(cache) {
-          return cache.keys().then(function(requests) {
-            var base = new URL("./", location.href).href;
-            return Promise.all(requests.filter(function(req) {
-              if (req.url.indexOf(base) !== 0) return false;
-              var match = /^(?:vault_(?:core|shots)|media_vault[/]vault_hy_(?:thumbs|[pv][0-9]+))[.]bin[?]v=([0-9a-f]{8})$/.exec(req.url.slice(base.length));
-              return match && match[1] !== VAULT_BUILD_ID;
-            }).map(function(req) { return cache.delete(req); }));
-          });
-        }).catch(function() {});
       }
 
       function readCache(cacheKey, cb) {
@@ -801,9 +790,9 @@
           var totKb = Math.round(ab.byteLength / 1024);
           setProgress(100, fromCache ? ('✓ 本地加密缓存已就绪（' + totKb + ' KB · 离线秒开）') : ('✓ 加密数据包已就绪（' + totKb + ' KB · 已缓存）'), false);
           if (pendingPwd) {
-            var p = pendingPwd;
-            pendingPwd = null;
-            unlock(p);
+            var p = pendingPwd, a = pendingAuto;
+            pendingPwd = null; pendingAuto = false;
+            unlock(p, a);
           }
         }, function() {
           coreLoading = false;
@@ -862,7 +851,7 @@
       function mountDecrypted(bundleJsonStr, usedPwd) {
         try {
           var bundle = JSON.parse(bundleJsonStr);
-          if (inp) inp.value = '';
+          sSet(sessionStorage, 'ebook_session_key', usedPwd);
 
           // 1. 注入全站高定样式表
           var oldMainCss = document.getElementById('app-main-css');
@@ -921,14 +910,14 @@
         }
       }
 
-      function unlock(rawPwd) {
+      function unlock(rawPwd, isAuto) {
         if (isUnlocking) return;
         // 严格区分大小写：仅做全角字符转半角并清除首尾空格与零宽字符
         var cleanPwd = String(rawPwd || '').replace(/[\uFF01-\uFF5E]/g, function(ch) {
           return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0);
         }).replace(/^[\s\u200B-\u200D\uFEFF]+|[\s\u200B-\u200D\uFEFF]+$/g, '');
         if (!cleanPwd) {
-          setErr('请先输入访问口令。');
+          if (!isAuto) setErr('请先输入访问口令。');
           return;
         }
         var btn = document.getElementById('unlock-btn');
@@ -936,6 +925,7 @@
 
         if (!coreBuffer) {
           pendingPwd = cleanPwd;
+          pendingAuto = !!isAuto;
           if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在载入加密包，完成后自动解锁…'; }
           if (!coreLoading) startLoadCore();
           return;
@@ -947,9 +937,12 @@
 
         function failAll() {
           isUnlocking = false;
+          sDel(sessionStorage, 'ebook_session_key');
           if (btn) { btn.disabled = false; btn.textContent = '🔓 验证并解锁'; }
-          setErr('口令错误（注意严格区分大小写），请核对后重试。');
-          if (card) { card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake'); }
+          if (!isAuto) {
+            setErr('口令错误（注意严格区分大小写），请核对后重试。');
+            if (card) { card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake'); }
+          }
         }
 
         window.VaultCrypto.decryptBinary(cleanPwd, coreBuffer, function(bundleStr) {
@@ -981,7 +974,7 @@
         var val = inp ? inp.value : '';
         if (val && val.replace(/\s/g, '')) {
           if (inp && inp.blur) inp.blur();
-          unlock(val);
+          unlock(val, false);
         } else {
           setErr('请先输入访问口令。');
           if (inp && inp.focus) inp.focus();
@@ -992,9 +985,9 @@
       if (btn) btn.addEventListener('click', triggerUnlock);
 
       // 打开页面第一时间后台预载加密核心包（命中缓存 0ms，未命中自动选最快的 CDN）
-      // 仅在本页解密时使用口令，清除旧版留在会话中的值。
-      try { sessionStorage.removeItem('ebook_session_key'); } catch (e) {}
       startLoadCore();
+      var cached = sGet(sessionStorage, 'ebook_session_key', '');
+      if (cached) unlock(cached, true);
     })();
   </script>
 </body>
